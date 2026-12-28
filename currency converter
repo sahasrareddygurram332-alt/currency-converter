@@ -1,0 +1,321 @@
+/*
+ * Currency Converter
+ * rateToBase = how many units of the base currency (INR) equal 1 unit of
+ * the currency. The starting rates are SAMPLE values, not live rates.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <float.h>
+
+#define MAX_CURRENCIES 20
+#define MAX_ITEMS      50
+#define LINE_LEN       100
+#define BASE_CODE      "INR"
+
+typedef struct {
+    char  code[5];
+    char  currencyName[25];
+    float rateToBase;
+} CurrencyRate;
+
+static CurrencyRate table[MAX_CURRENCIES] = {
+    {"INR", "Indian Rupee",    1.00f},
+    {"USD", "US Dollar",      88.00f},
+    {"EUR", "Euro",          102.00f},
+    {"GBP", "British Pound", 118.00f},
+    {"JPY", "Japanese Yen",    0.58f},
+    {"AED", "UAE Dirham",     24.00f}
+};
+static int count = 6;
+
+/* ---------- Input helpers ---------- */
+
+/* Reads one line. Exits cleanly if input ends. Rejects over-long lines. */
+static int readLine(const char *prompt, char *buf, size_t size)
+{
+    size_t len;
+    int ch, extra = 0;
+
+    printf("%s", prompt);
+    fflush(stdout);
+
+    if (fgets(buf, (int)size, stdin) == NULL) {
+        printf("\nInput ended. Exiting.\n");
+        exit(EXIT_SUCCESS);
+    }
+
+    len = strlen(buf);
+    if (len > 0 && buf[len - 1] == '\n') {
+        buf[len - 1] = '\0';
+    } else {
+        while ((ch = getchar()) != '\n' && ch != EOF)
+            extra = 1;
+    }
+
+    if (extra) {
+        printf("Input too long.\n");
+        return 0;
+    }
+    return 1;
+}
+
+/* Returns 1 only if the whole string is a finite number within float range. */
+static int parseNumber(const char *s, float *out)
+{
+    char *end;
+    double v = strtod(s, &end);
+
+    if (end == s)
+        return 0;
+    while (isspace((unsigned char)*end))
+        end++;
+    if (*end != '\0')
+        return 0;
+    /* This test also rejects NaN and infinity */
+    if (!(v >= -FLT_MAX && v <= FLT_MAX))
+        return 0;
+
+    *out = (float)v;
+    return 1;
+}
+
+/* Keeps asking until a number is entered (> 0, or >= 0 if allowZero). */
+static float readNumber(const char *prompt, int allowZero)
+{
+    char line[LINE_LEN];
+    float v;
+
+    for (;;) {
+        if (readLine(prompt, line, sizeof line) && parseNumber(line, &v)
+            && (v > 0.0f || (allowZero && v == 0.0f)))
+            return v;
+        printf("Invalid value. Enter a number %s.\n",
+               allowZero ? "that is 0 or more" : "greater than 0");
+    }
+}
+
+/* ---------- Currency table ---------- */
+
+static void toUpperCase(char *s)
+{
+    for (; *s != '\0'; s++)
+        *s = (char)toupper((unsigned char)*s);
+}
+
+/* Case-insensitive search. Returns the index, or -1 if not found. */
+static int findCurrency(const char *code)
+{
+    char temp[LINE_LEN];
+    int i;
+
+    snprintf(temp, sizeof temp, "%s", code);
+    toUpperCase(temp);
+
+    for (i = 0; i < count; i++)
+        if (strcmp(table[i].code, temp) == 0)
+            return i;
+    return -1;
+}
+
+/* Returns the index of a stored currency, or -1 after printing a message. */
+static int askCurrency(const char *prompt)
+{
+    char line[LINE_LEN];
+    int index;
+
+    if (!readLine(prompt, line, sizeof line))
+        return -1;
+    index = findCurrency(line);
+    if (index < 0)
+        printf("Currency \"%s\" is not stored.\n", line);
+    return index;
+}
+
+static void showTable(void)
+{
+    int i;
+
+    printf("\n%-6s %-25s %s\n", "Code", "Name", "Rate (in " BASE_CODE ")");
+    for (i = 0; i < count; i++)
+        printf("%-6s %-25s %.4f\n", table[i].code,
+               table[i].currencyName, table[i].rateToBase);
+}
+
+static void updateRate(void)
+{
+    int i = askCurrency("Currency code to update: ");
+
+    if (i < 0)
+        return;
+    if (strcmp(table[i].code, BASE_CODE) == 0) {
+        printf("The base currency rate is always 1.\n");
+        return;
+    }
+    table[i].rateToBase = readNumber("New rate in " BASE_CODE ": ", 0);
+    printf("Rate updated.\n");
+}
+
+static void addCurrency(void)
+{
+    char code[LINE_LEN], name[LINE_LEN];
+    size_t i, len;
+
+    if (count >= MAX_CURRENCIES) {
+        printf("The currency table is full.\n");
+        return;
+    }
+    if (!readLine("New 3-letter code: ", code, sizeof code))
+        return;
+
+    len = strlen(code);
+    for (i = 0; i < len; i++)
+        if (!isalpha((unsigned char)code[i]))
+            break;
+    if (len != 3 || i != len) {
+        printf("The code must be exactly 3 letters.\n");
+        return;
+    }
+    if (findCurrency(code) >= 0) {
+        printf("That currency already exists.\n");
+        return;
+    }
+
+    if (!readLine("Currency name: ", name, sizeof name))
+        return;
+    len = strlen(name);
+    if (len == 0 || len >= sizeof table[0].currencyName) {
+        printf("The name must be 1 to 24 characters.\n");
+        return;
+    }
+
+    toUpperCase(code);
+    memcpy(table[count].code, code, 4);
+    memcpy(table[count].currencyName, name, len + 1);
+    table[count].rateToBase = readNumber("Rate in " BASE_CODE ": ", 0);
+    count++;
+    printf("Currency added.\n");
+}
+
+/* ---------- Conversion ---------- */
+
+/* Converts through the base currency: from -> base -> to */
+static double convert(double amount, int from, int to)
+{
+    return amount * table[from].rateToBase / table[to].rateToBase;
+}
+
+static void convertFromBase(void)
+{
+    int base = findCurrency(BASE_CODE);
+    int to = askCurrency("Target currency code: ");
+    float amount;
+
+    if (to < 0)
+        return;
+    amount = readNumber("Amount in " BASE_CODE ": ", 1);
+    printf("%.2f %s = %.2f %s\n", amount, BASE_CODE,
+           convert(amount, base, to), table[to].code);
+}
+
+static void convertBetween(void)
+{
+    int from, to;
+    float amount;
+
+    from = askCurrency("From currency code: ");
+    if (from < 0)
+        return;
+    to = askCurrency("To currency code: ");
+    if (to < 0)
+        return;
+
+    amount = readNumber("Amount: ", 1);
+    printf("%.2f %s = %.2f %s\n", amount, table[from].code,
+           convert(amount, from, to), table[to].code);
+}
+
+/* Converts a whole array of prices in one call. */
+static void convertArray(const float prices[], double result[], int n,
+                         int from, int to)
+{
+    int i;
+
+    for (i = 0; i < n; i++)
+        result[i] = convert(prices[i], from, to);
+}
+
+static void convertPriceList(void)
+{
+    float prices[MAX_ITEMS];
+    double result[MAX_ITEMS];
+    char prompt[40];
+    float value;
+    int from, to, n, i;
+
+    from = askCurrency("Currency of the prices: ");
+    if (from < 0)
+        return;
+    to = askCurrency("Convert to: ");
+    if (to < 0)
+        return;
+
+    value = readNumber("Number of items (1-50): ", 0);
+    if (value < 1 || value > MAX_ITEMS || value != (float)(int)value) {
+        printf("Enter a whole number from 1 to %d.\n", MAX_ITEMS);
+        return;
+    }
+    n = (int)value;
+
+    for (i = 0; i < n; i++) {
+        snprintf(prompt, sizeof prompt, "Price of item %d: ", i + 1);
+        prices[i] = readNumber(prompt, 1);
+    }
+
+    convertArray(prices, result, n, from, to);
+
+    printf("\n%-6s %15s %15s\n", "Item", table[from].code, table[to].code);
+    for (i = 0; i < n; i++)
+        printf("%-6d %15.2f %15.2f\n", i + 1, prices[i], result[i]);
+}
+
+/* ---------- Main menu ---------- */
+
+int main(void)
+{
+    char line[LINE_LEN];
+    float choice;
+
+    printf("Note: starting rates are samples. Update them before real use.\n");
+
+    for (;;) {
+        printf("\n===== Currency Converter =====\n"
+               "1. Show currencies\n"
+               "2. Update exchange rate\n"
+               "3. Add currency\n"
+               "4. Convert from " BASE_CODE "\n"
+               "5. Convert between two currencies\n"
+               "6. Convert a list of prices\n"
+               "0. Exit\n");
+
+        if (!readLine("Choice: ", line, sizeof line)
+            || !parseNumber(line, &choice)
+            || choice < 0 || choice > 6 || choice != (float)(int)choice) {
+            printf("Invalid choice.\n");
+            continue;
+        }
+
+        switch ((int)choice) {
+        case 1: showTable();        break;
+        case 2: updateRate();       break;
+        case 3: addCurrency();      break;
+        case 4: convertFromBase();  break;
+        case 5: convertBetween();   break;
+        case 6: convertPriceList(); break;
+        default:
+            printf("Goodbye!\n");
+            return 0;
+        }
+    }
+}
